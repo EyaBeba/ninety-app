@@ -143,9 +143,20 @@ async function addPhoto(i){const f=i.files[0];if(!f)return;try{const b=await cre
 
 /* ---------- sound ---------- */
 let AC=null,lock=null;
-function wake(){try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(e){}}
+function wake(){try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(e){}loadVoice()}
 function beep(f,d=.12,v=.25){if(!S.sound||!AC)return;const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type='triangle';o.frequency.value=f;g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+d)}
-function say(t){if(!S.voice||!('speechSynthesis' in window))return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=1.05;speechSynthesis.speak(u)}catch(e){}}
+// the recorded coach (voice.json, one MP3 per line). If a line or the file is missing, the phone's own voice says it
+const VO={map:null,load:null,buf:{},src:[],gen:0};
+const vkey=t=>t.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+function loadVoice(){return VO.load=VO.load||fetch('voice.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(m=>{VO.map=m}).catch(()=>{VO.load=null})}
+function clip(k){return VO.buf[k]=VO.buf[k]||new Promise((ok,no)=>{const b=atob(VO.map[k]),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);AC.decodeAudioData(u.buffer,ok,no)})}
+function hush(){VO.gen++;VO.src.forEach(x=>{try{x.stop()}catch(e){}});VO.src=[];try{speechSynthesis.cancel()}catch(e){}}
+function deviceSay(t){try{const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=1.05;speechSynthesis.speak(u)}catch(e){}}
+async function say(...parts){if(!S.voice)return;hush();const g=VO.gen,text=parts.join('. '),keys=parts.map(vkey);
+  if(!VO.map){await Promise.race([loadVoice(),new Promise(k=>setTimeout(k,1500))]);if(g!==VO.gen)return}
+  if(!AC||!VO.map||!keys.every(k=>VO.map[k]))return deviceSay(text);
+  try{const bufs=await Promise.all(keys.map(clip));if(g!==VO.gen)return;let t=AC.currentTime+.02;
+    for(const b of bufs){const n=AC.createBufferSource();n.buffer=b;n.connect(AC.destination);n.start(t);VO.src.push(n);t+=b.duration+.05}}catch(e){if(g===VO.gen)deviceSay(text)}}
 const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
 async function keepOn(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
 
@@ -155,11 +166,11 @@ let L=null,pf=null,tick=0,last={};
 const cur=()=>L.order[L.i],need=id=>L.need[id],doneSets=id=>(L.sets[id]||[]).length;
 function startDay(k){if(S.live&&S.live.day!==k&&!confirm('You have a workout in progress. Replace it? Its sets will be lost.'))return;closeSheet();
   if(!S.live||S.live.day!==k){const t=iso(),ph=phaseOn(t<S.start?S.start:t),nd={},kg={};DAYS[k].ex.forEach(id=>{nd[id]=target(id,ph);kg[id]=advise(id,ph).kg});S.live={day:k,date:t,phase:ph.n,began:Date.now(),order:[...DAYS[k].ex],i:0,mode:'warm',sets:{},kg,need:nd};save()}
-  resume()}
+  resume();if(L.mode==='warm')say('Warm up')}
 function resume(){L=S.live;if(!L)return;if(L.mode==='run')L.mode='ready';wake();keepOn();const p=$('#player');p.dataset.day=L.day;p.hidden=false;document.body.style.overflow='hidden';clearFigs();
   p.innerHTML='<div class="in"><div class="ptop"><button class="btn" data-p="exit">Leave</button><div class="mid" id="pMid"></div><button class="btn" data-p="list">List</button></div><div class="stage"><canvas id="pCv"></canvas><div class="count num" id="pCount"></div><div class="cue" id="pCue"></div></div><div class="pbody" id="pBody"></div></div>';
   if(!window.history.state?.p)window.history.pushState({p:1},'');paint();clearInterval(tick);tick=setInterval(beat,100)}
-function hidePlayer(){clearInterval(tick);if(pf){pf.active=false;FIGS.delete(pf);pf=null}$('#player').hidden=true;$('#player').innerHTML='';document.body.style.overflow='';try{lock&&lock.release()}catch(e){}lock=null;speechSynthesis?.cancel();L=null}
+function hidePlayer(){clearInterval(tick);if(pf){pf.active=false;FIGS.delete(pf);pf=null}$('#player').hidden=true;$('#player').innerHTML='';document.body.style.overflow='';try{lock&&lock.release()}catch(e){}lock=null;hush();L=null}
 let backing=0;
 function leave(){hidePlayer();if(window.history.state?.p&&!backing){backing=1;window.history.back()}go('today')}
 addEventListener('popstate',()=>{if(backing){backing=0;if(L)window.history.pushState({p:1},'');return}if(L){hidePlayer();go('today')}});
@@ -185,10 +196,10 @@ const lastSet=()=>L.sets[L.lastId][L.lastN-1];
 function finishSet(reps){const id=cur(),e=EX[id],ph=PHASES[L.phase-1];(L.sets[id]=L.sets[id]||[]).push({kg:L.kg[id]||null,reps:Math.max(0,reps),rir:ph.rir});L.lastId=id;L.lastN=doneSets(id);
   const more=doneSets(id)<need(id);L.next=null;let rest=e.rest;
   if(!more){const j=nextIndex();if(j<0){L.next=null;L.mode='rest';L.finalSet=true;L.restEnd=Date.now()+20000;save();paint();return}L.next=L.order[j];L.nextI=j;rest=Math.max(75,Math.min(120,e.rest))}
-  L.finalSet=false;L.mode='rest';L.restEnd=Date.now()+rest*1000;buzz(80);save();paint()}
+  L.finalSet=false;L.mode='rest';L.restEnd=Date.now()+rest*1000;buzz(80);save();paint();say('Rest')}
 function nextIndex(){for(let s=1;s<=L.order.length;s++){const j=(L.i+s)%L.order.length;if(doneSets(L.order[j])<need(L.order[j]))return j}return -1}
 function endRest(){if(L.finalSet){return finishAll()}if(L.next){L.i=L.nextI;L.next=null}L.mode='ready';save();paint()}
-function finishAll(){L.mode='end';L.endSecs=Math.min(4*3600,(Date.now()-L.began)/1000);save();paint()}
+function finishAll(){say('Workout done');L.mode='end';L.endSecs=Math.min(4*3600,(Date.now()-L.began)/1000);save();paint()}
 // what the runner sees and hears every tenth of a second
 function beat(){
   if(!L)return;const now=Date.now(),done=L.order.reduce((a,id)=>a+Math.min(doneSets(id),need(id)),0),all=L.order.reduce((a,id)=>a+need(id),0);
@@ -199,11 +210,11 @@ function beat(){
     if(last.part!==a.part||last.rep!==a.rep){if(last.part!==a.part)beep(a.part===2?780:a.part===0?390:560,.1,.2);last.part=a.part}
     if(last.rep!==a.rep){last.rep=a.rep;$('#pCount').innerHTML=(a.rep+1)+`<small>${a.rep+1>e.reps[1]?'past the target':'rep'}</small>`;if(a.rep)say(a.rep===e.reps[1]&&e.sides>1?'Other side next':String(a.rep))}
     if(last.lab!==lab+s){last.lab=lab+s;$('#pCue').innerHTML=lab?`<b>${lab} ${s}</b>`:''}}
-  if(L.mode==='rest'){const left=(L.restEnd-now)/1000,s=Math.ceil(left),r=$('#rT');if(r&&last.r!==s){last.r=s;r.textContent=mmss(left);if(s===10&&!L.finalSet)say(L.next?'10 seconds. Next, '+EX[L.next].name:'10 seconds');if(s<=3&&s>0)beep(520);if(left<=0&&!last.over){last.over=1;beep(880,.4);buzz([200,100,200]);if(!document.activeElement||!/^s(Kg|Reps)$/.test(document.activeElement.id))endRest()}}}
+  if(L.mode==='rest'){const left=(L.restEnd-now)/1000,s=Math.ceil(left),r=$('#rT');if(r&&last.r!==s){last.r=s;r.textContent=mmss(left);if(s===10&&!L.finalSet)L.next?say('10 seconds','Next',EX[L.next].name):doneSets(cur())===need(cur())-1?say('10 seconds','Last set'):say('10 seconds');if(s<=3&&s>0)beep(520);if(left<=0&&!last.over){last.over=1;beep(880,.4);buzz([200,100,200]);if(!document.activeElement||!/^s(Kg|Reps)$/.test(document.activeElement.id))endRest()}}}
 }
 function keepSet(){const s=lastSet(),k=parseFloat($('#sKg').value),r=parseInt($('#sReps').value,10);if(k>=0&&k<=600){s.kg=k||null;L.kg[L.lastId]=k||null}if(r>=0&&r<=60)s.reps=r;else if(r>60)$('#sReps').value=s.reps;save()}
 const P={exit(){save();leave();toast('Your sets are saved')},ready(){L.mode='ready';L.began=L.began||Date.now();save();paint()},
-  run(){const id=cur();takeKg();wake();L.mode='run';L.runAt=performance.now()+5000;paint();if(pf)pf.t0=L.runAt;save();say('Get ready')},
+  run(){const id=cur();takeKg();wake();L.mode='run';L.runAt=performance.now()+5000;paint();if(pf)pf.t0=L.runAt;save();doneSets(id)?say('Get ready'):say(EX[id].name,'Get ready')},
   done(){const e=EX[cur()],t=performance.now()-L.runAt,rep=e.tempo.reduce((a,b)=>a+b,0)*1000;let n=t<0?0:Math.round(t/rep);if(e.sides>1)n=Math.round(n/2);if(!n){L.mode='ready';return paint()}finishSet(Math.min(n,60))},
   skipset(){takeKg();finishSet(EX[cur()].reps[0])},skip(){endRest()},plus(){L.restEnd=Math.max(Date.now(),L.restEnd)+30000;last.over=0;save();beat()},
   later(){const j=nextIndex();if(j<0||j===L.i)return toast('This is the last exercise');const id=L.order.splice(L.i,1)[0];L.order.push(id);if(L.i>=L.order.length)L.i=0;while(doneSets(cur())>=need(cur()))L.i=(L.i+1)%L.order.length;save();paint();toast(EX[id].name+' moved to the end')},
@@ -229,7 +240,7 @@ document.addEventListener('click',ev=>{const t=ev.target.closest('button,[data-c
   else if(d.del){if(confirm('Delete this workout? You can’t undo this.')){S.log=S.log.filter(l=>l.id!=d.del);save();closeSheet();go('progress',true)}}
   else if(d.act==='resume')resume();else if(d.act==='again'){if(confirm('Start a new 90 days today? Your history stays.')){S.start=iso();S.body={};save();go('today')}}
   else if(d.act==='backup'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download='ninety-backup-'+iso()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5e3)}
-  else if(d.tog){S[d.tog]=!S[d.tog];t.setAttribute('aria-pressed',S[d.tog]);save()}
+  else if(d.tog){S[d.tog]=!S[d.tog];t.setAttribute('aria-pressed',S[d.tog]);save();if(d.tog==='voice')S.voice?say('Voice on'):hush()}
   else if(d.p&&L)P[d.p]();
   else if(d.jump&&L){const i=+d.jump;closeSheet();if(L.mode==='rest'&&$('#sKg'))keepSet();if(doneSets(L.order[i])>=need(L.order[i]))L.need[L.order[i]]++;L.i=i;L.next=null;L.finalSet=false;L.mode='ready';save();paint()}
   else if(d.rir&&L){lastSet().rir=+d.rir;save();$$('.rirs .chip').forEach(c=>c.setAttribute('aria-pressed',c===t))}
@@ -242,7 +253,7 @@ document.addEventListener('change',async ev=>{const i=ev.target;if(i.id==='lift'
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeSheet()});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(L){keepOn();wake()}else if($('#sheet').hidden&&shown!==iso()){shown=iso();go(tab)}});
 let shown=iso();
-go('today');if(!E3)document.body.classList.add('no3d');
+go('today');if(S.voice)loadVoice();if(!E3)document.body.classList.add('no3d');
 if('serviceWorker' in navigator&&(location.protocol==='https:'||location.search==='?sw'))navigator.serviceWorker.register('sw.js');
 // with the keyboard open, the first tap on a button would only close the keyboard: let the tap count
 for(const t of ['pointerdown','mousedown'])document.addEventListener(t,e=>{if(e.target.closest('#player button')&&document.activeElement?.matches('#player input,#player textarea'))e.preventDefault()});
